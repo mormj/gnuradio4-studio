@@ -1,4 +1,4 @@
-import { createContext, useContext, useLayoutEffect, useRef } from 'react';
+import { createContext, useContext, useLayoutEffect, useReducer, useRef } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import type { RuntimeSettingsObject } from '../../../lib/api/block-settings';
 import type { BlockParameterMeta } from '../../../lib/api/block-details';
@@ -6,6 +6,7 @@ import { editorNodeIdentity } from '../../graph-editor/model/types';
 import { useEditorStore } from '../../graph-editor/store/editorStore';
 import { useRuntimeSessionStore } from '../../runtime-session/store/runtimeSessionStore';
 import { executionKey } from '../../runtime-session/model/stream-identity';
+import { blockChannel } from '../../runtime-session/model/control-service';
 import { scopedSettings } from '../../runtime-session/model/scoped-settings';
 
 export const DetachedSettings = createContext<{
@@ -49,21 +50,44 @@ export function useRuntimeBlockSettings(
     });
   }
 
+  const [, redraw] = useReducer((version: number) => version + 1, 0);
   const query = useQuery({
     queryKey: ['runtime-block-settings', execution, nodeId, typeId],
     queryFn: ({ signal }) => access(signal).read(),
-    enabled: Boolean(execution), retry: false, staleTime: 0, gcTime: 0,
+    enabled: Boolean(execution), refetchInterval: 1000, retry: false, staleTime: 0, gcTime: 0,
   });
+  // A staged patch can take several scheduler cycles to become visible.
+  // Detached windows share readback through the server, each with its own queue.
+  useLayoutEffect(() => {
+    if (!execution || !nodeId) return;
+    const channel = blockChannel(execution, nodeId);
+    let revision = channel.revision;
+    return channel.observe(() => {
+      redraw();
+      if (channel.revision === revision) return;
+      revision = channel.revision;
+      if (revision) void query.refetch({ cancelRefetch: false });
+    });
+  }, [execution, nodeId]);
   const mutation = useMutation({
     networkMode: 'always', retry: false,
-    mutationFn: async ({ patch }: { patch: RuntimeSettingsObject; mode?: 'staged' }) => {
+    mutationFn: async ({ patch, gesture }: { patch: RuntimeSettingsObject; mode?: 'staged'; gesture?: symbol }) => {
       const bound = access();
-      const acceptance = await bound.stage(patch);
+      const acceptance = await bound.stage(patch, gesture);
       // Acceptance only means staged. Refresh from the block, never merge the patch into readback.
-      await query.refetch();
+      await query.refetch({ cancelRefetch: false });
       if (!bound.current()) throw new DOMException('Settings binding changed.', 'AbortError');
       return acceptance;
     },
   });
-  return { query, mutation };
+  function fieldStatus(name: string) {
+    if (!execution || !nodeId) return;
+    const state = blockChannel(execution, nodeId).snapshot(name);
+    if (state.saturated) return 'Block busy · settings queue full';
+    if (state.error) return state.error;
+    if (state.pending) return 'Pending · ' + String(state.requested);
+    if (state.stale) return 'Stale';
+    if (state.unconfirmed) return 'Awaiting readback · ' + String(state.accepted);
+  }
+  return { query, mutation, fieldStatus };
 }

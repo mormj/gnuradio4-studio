@@ -110,7 +110,7 @@ function RuntimeSettingsSection({
   });
   const sessionId = availability.state === 'ready' ? availability.sessionId : undefined;
   const uniqueName = availability.state === 'ready' ? availability.uniqueName : undefined;
-  const { query, mutation } = useRuntimeBlockSettings(sessionId, uniqueName, availability.state === 'ready',
+  const { query, mutation, fieldStatus } = useRuntimeBlockSettings(sessionId, uniqueName, availability.state === 'ready',
     selectedBlock?.blockTypeId, blockDetails?.parameters);
   const [draftValues, setDraftValues] = useState<Record<string, string | boolean>>({});
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -133,7 +133,15 @@ function RuntimeSettingsSection({
         nextDraft[key] = String(value);
       }
     }
-    setDraftValues(nextDraft);
+    setDraftValues(previous => {
+      const focused = document.activeElement;
+      // Readback for a different field must not discard an in-progress edit.
+      if (focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement) {
+        const field = focused.dataset.liveField;
+        if (field && previous[field] !== undefined) nextDraft[field] = previous[field];
+      }
+      return nextDraft;
+    });
     setSaveError(null);
     setApplyMessage(null);
   }, [query.data, uniqueName]);
@@ -249,7 +257,7 @@ function RuntimeSettingsSection({
 
   const renderRuntimeValue = (name: string, value: RuntimeSettingsValue, editable: boolean) => {
     const parameterMeta = parameterMetaByName.get(name);
-    const typeLabel = parameterMeta?.valueType ?? typeof value;
+    const typeLabel = [parameterMeta?.valueType ?? typeof value, fieldStatus(name)].filter(Boolean).join(' · ');
     const enumChoices = studioPropertyChoices(selectedBlock?.blockTypeId ?? '', name) ?? parameterMeta?.enumChoices ?? [];
     const hasEnumChoices = enumChoices.length > 0;
 
@@ -271,7 +279,7 @@ function RuntimeSettingsSection({
         <label key={name} className="block space-y-1">
           <p className="text-sm text-slate-300">{name}</p>
           <p className="text-xs text-slate-400">{typeLabel} · JSON list</p>
-          <input
+          <input data-live-field={name}
             type="text"
             value={text}
             disabled={!editable || mutation.isPending}
@@ -298,7 +306,7 @@ function RuntimeSettingsSection({
             <p className="text-sm text-slate-300">{getAuthoringParameterLabel(selectedBlock?.blockTypeId ?? '', name, name)}</p>
             <p className="text-xs text-slate-400">{typeLabel}</p>
           </div>
-          <input
+          <input data-live-field={name}
             type="checkbox"
             checked={checked}
             disabled={!editable || mutation.isPending}
@@ -372,7 +380,7 @@ function RuntimeSettingsSection({
         <label key={name} className="block space-y-1">
           <p className="text-sm text-slate-300">{getAuthoringParameterLabel(selectedBlock?.blockTypeId ?? '', name, name)}</p>
           <p className="text-xs text-slate-400">{typeLabel}</p>
-          <input
+          <input data-live-field={name}
             type={typeof value === 'number' ? 'number' : 'text'}
             value={inputValue}
             disabled={!editable || mutation.isPending}

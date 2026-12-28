@@ -156,7 +156,7 @@ function ControlWidgetField({
     widget.binding.kind === 'parameter'
       ? widget.state === 'ready' && Boolean(widget.runtimeSessionId)
       : widget.state === 'ready';
-  const { query, mutation } = useRuntimeBlockSettings(
+  const { query, mutation, fieldStatus } = useRuntimeBlockSettings(
     widget.binding.kind === 'parameter' ? widget.runtimeSessionId ?? undefined : undefined,
     widget.binding.kind === 'parameter' ? widget.binding.nodeId : undefined,
     canWrite && widget.binding.kind === 'parameter',
@@ -173,8 +173,7 @@ function ControlWidgetField({
   const [labelDraft, setLabelDraft] = useState(widget.label);
   const [destinationPanelId, setDestinationPanelId] = useState('');
   const [menuStyle, setMenuStyle] = useState<CSSProperties>({});
-  const queuedWriteRef = useRef<{ value: RuntimeSettingsValue } | null>(null);
-  const flushingWriteRef = useRef(false);
+  const slider = useRef(Symbol('slider'));
   const menuRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
 
@@ -285,40 +284,26 @@ function ControlWidgetField({
       return;
     }
 
-    queuedWriteRef.current = { value: nextValue };
-    if (flushingWriteRef.current) {
-      return;
-    }
-
-    flushingWriteRef.current = true;
+    setValidationError(null);
     try {
-      const parameterName = widget.binding.kind === 'parameter' ? widget.binding.parameterName : null;
-      if (!parameterName) {
-        return;
-      }
-      while (queuedWriteRef.current !== null) {
-        const pendingValue = queuedWriteRef.current.value;
-        queuedWriteRef.current = null;
-        setValidationError(null);
-        await mutation.mutateAsync({
-          patch: {
-            [widget.binding.parameterName]: pendingValue,
-          },
-          mode: 'staged',
-        });
-      }
+      if (widget.binding.kind !== 'parameter') return;
+      await mutation.mutateAsync({
+        patch: { [widget.binding.parameterName]: nextValue },
+        gesture: widget.inputKind === 'slider' ? slider.current : undefined,
+      });
     } catch (error) {
-      setValidationError(toRuntimeSettingsErrorMessage(error));
-    } finally {
-      flushingWriteRef.current = false;
+      if (!(error instanceof DOMException && error.name === 'AbortError')) {
+        setValidationError(toRuntimeSettingsErrorMessage(error));
+      }
     }
   };
 
+  const status = widget.binding.kind === 'parameter' ? fieldStatus(widget.binding.parameterName) : undefined;
   const isPending = mutation.isPending;
   const errorMessage = validationError ?? (mutation.isError ? toRuntimeSettingsErrorMessage(mutation.error) : null);
   const isDisabled = !canWrite;
   const rowTooltip =
-    errorMessage ??
+    errorMessage ?? status ??
     (isPending
       ? 'Saving live setting...'
       : isDisabled
@@ -353,6 +338,7 @@ function ControlWidgetField({
         </button>
       ) : null}
       <span className="truncate">{labelText}</span>
+      {status && <small role="status" className="truncate text-xs text-amber-300">{status}</small>}
     </span>
   );
   const inputKindOptions = widget.parameterMeta
@@ -617,6 +603,10 @@ function ControlWidgetField({
                 return;
               }
 
+              if (/^(?:std::)?u?int(?:64(?:_t)?)?$/i.test(widget.parameterMeta?.valueType ?? '')) {
+                if (trimmed !== committedText) void savePatch(trimmed);
+                return;
+              }
               const nextValue = Number(trimmed);
               if (!Number.isFinite(nextValue)) {
                 setValidationError('Enter a valid number.');
