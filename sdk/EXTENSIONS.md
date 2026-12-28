@@ -1,6 +1,30 @@
-# Studio panels and block editors · API 1.4 preview
+# Studio panels and block editors · API 1.5 preview
 
-Use the MIT package with Node 22. The browser receives a self-contained ES module. No framework or Studio installation is needed to develop, validate, compose or mock it. For executable schema 3 use this SDK prerelease, a host implementing Studio API 1.4 and the conditional staging Control Plane. Desktop distributions must bundle the matching runtime. Use the installed Studio's reflected type IDs and parameter names.
+Use the MIT package with Node 22. The browser receives a self-contained ES module. No framework or Studio installation is needed to develop, validate, compose or mock it. For executable schema 3 use this SDK prerelease, a host implementing Studio API 1.5 and the conditional staging Control Plane. Desktop distributions must bundle the matching runtime. Use the installed Studio's reflected type IDs and parameter names.
+
+## Schema 3 reference
+
+For this package use `studioApi: { "major": 1, "minMinor": 5 }`. Hosts also load existing 1.4 manifests. Mark optional external meters explicitly in Layout Editor if the block does not publish a matching stream. A panel using block-owned measurements or grouped writes requires 1.5. Start with [the schema](panel-manifest.schema.json) and [the typed example](examples/channel.mts). Run the packed validation entry as well. It checks dependent bounds, uniqueness of panel IDs and the minor version gate. The schema checks structure. The reflection and execution checks run at binding time.
+
+| Field | Contract |
+| --- | --- |
+| schemaVersion, studioApi | Integer 3 and an exact supported version tuple. |
+| id, version | Reverse domain package ID, lower case, up to 96 characters. Three decimal components up to 32 characters total. Use a fresh version directory for each changed package. |
+| panels | 1–16 distinct IDs per package. The saved key is package ID, slash, panel ID. Preserve it across compatible versions. |
+| id, title, entry | Lower-case slug up to 64, human-readable name up to 100 and single local ESM filename. Bundle dependencies. |
+| configVersion | Positive integer up to 65535. Keep older configuration readers deterministic. |
+| blockTypes | Up to 32 exact reflected IDs. Required with self bindings. Omit for a general panel. |
+| bindings | Up to 32 identifiers. All required unless marked optional. An incompatible required binding prevents mount. A missing optional handle is absent. |
+| parameter | Exact reflected name through self, or a saved node ID and field. Optional type asserts the catalog type verbatim. Declare access read or write. The host intersects declared access, mutability, read-only flags, reserved names and current ownership. |
+| variable | Saved variable ID, access and optional primitive type. The runtime may expose an override. |
+| measurement | Exact format, transport selected by the saved producer, optional self true. A self measurement resolves on the associated block only when its own contract matches. No stream declaration is needed for a settings-only editor. |
+| Constraints | Optional unit, minimum, maximum and positive step. Bounds constrain input. Step guides the widget. Reflection and the block still decide what is valid. |
+
+Select the block in Graph and choose **Open Custom Editor**. A self-contained editor opens immediately. Bind external meters explicitly if needed. **Close editor** releases its subscriptions. **Add to layout** explicitly creates a saved panel. Application panels and detached views use saved bindings. An absent package leaves a repairable saved record. Reinstall the reviewed package, or explicitly repair its targets in Layout Editor.
+
+For a stopped local editor, writing a writable scalar changes a literal in the graph. Edits participate in the ordinary document save. Expressions stay under Properties. Runtime changes last for that execution. Check the binding's state source and readback after every mount. Stage related parameters with `await context.writePatch({ threshold: -24, ratio: 3 })` using binding keys. Each name must identify a distinct writable parameter on one submitted block. Wrong owner, aliases for one field, variables and unknown keys reject the whole request before dispatch. A graph edit uses one store update. A runtime stage uses one conditional POST. Wait for readback to determine the values in use. Individual acceptance, patch acceptance and observed values can arrive at different times. A peer can overwrite any staged value.
+
+For continuous input keep one gesture per control and call sample during movement. Send finish once at pointer release, cancel or lost capture. Treat a replaced sample as superseded. Surface a refused finish even when its exception is named AbortError. Limit drawing to a frame callback, keep status errors visible until recovery and show stale data on disconnect. Use the abort signal to stop subscriptions and outstanding work. Cancel animation frames and remove handlers on destroy. Write discrete commands through write(). An overloaded queue rejects explicitly. Retry only on a new operator action. Never carry a handle or staged patch across executions.
 
 ## A first editor from JSON
 
@@ -34,7 +58,7 @@ Save this as `tone.json`. A control widget declares its presentation. The bindin
 Install the SDK tarball and esbuild 0.25 locally. Choose an empty staging directory. The form compiler validates the panel and emits an ordinary executable manifest and module. Review these bytes before approval. Copy the directory containing the manifest and module to distribute it. Include the license with your source and distributions.
 
 ```sh
-npm install ./gnuradio-studio-sdk-1.4.0-beta.1.tgz esbuild@0.25
+npm install ./gnuradio-studio-sdk-1.5.0-beta.2.tgz esbuild@0.25
 npx --no-install gr4-build-panel tone.json staging
 npx --no-install gr4-approve-panel --check staging org.example.tone 1.0.0
 npx --no-install gr4-install-panel staging/org.example.tone/1.0.0 extensions
@@ -89,7 +113,7 @@ export function mount(root, ctx, initial) {
 }
 ```
 
-Bundle with `npx --no-install esbuild instrument.js --bundle --format=esm --platform=browser --outfile=staging/org.example.instrument/1.0.0/instrument.mjs`. Preserve notices for bundled libraries. For pure validation import `extensionManifest` from `@gnuradio/studio-sdk/validation` and call `safeParse`. The runtime and packed tools use this same schema. API 1.4 uses the exported TypeScript `ExtensionManifest` and bundled parser. The historical visualization JSON schema covers schemas 1 and 2.
+Bundle with `npx --no-install esbuild instrument.js --bundle --format=esm --platform=browser --outfile=staging/org.example.instrument/1.0.0/instrument.mjs`. Preserve notices for bundled libraries. For pure validation import `extensionManifest` from `@gnuradio/studio-sdk/validation` and call `safeParse`. The runtime and packed tools use this same schema. API 1.5 uses the exported TypeScript `ExtensionManifest` and bundled parser. The historical visualization JSON schema covers schemas 1 and 2.
 
 ### Bindings and identity
 
@@ -137,3 +161,11 @@ host.destroy()
 The mock models explicit acceptance and application. Use the snapshot mock's frame delivery helpers or a measurement fixture for synthetic tests. Verify native reflection, DSP behavior, settings readback, migration, reconnects and the terminal gesture against installed Studio before distributing.
 
 **Approval runs trusted code in the Studio renderer.** It pins the manifest and every reviewed entry by hash. The module has page privileges. Approval is not a sandbox, identity verification or a permission boundary against a malicious executable. Distribute immutable self-contained entries, review dependencies and avoid dynamic code loading. A saved graph alone never installs, approves or enables an extension.
+
+## Ordered writes and readback
+
+A successful runtime write acknowledges staging on one block in the selected execution. The scheduler can still defer or normalize a setting. The handle shows requested intent, the accepted stage and the effective value from a separate read. Presentation precision and physical units belong to the author. Equality against readback can stay unconfirmed after float32 conversion, native clamping, representation changes or another client's edit. Use a tolerance appropriate to the reflected field for a numeric indication. For exact 64-bit integers compare the canonical decimal strings. Never infer which client caused a matching observation.
+
+A discrete command consumes one ordered slot. A block admits one active command plus eleven ordinary waiting commands. Two extra waiting slots are available to gesture finishes. The optional saturated flag signals that ordinary capacity is occupied. Await each discrete action or handle its rejection. Capacity refusal rejects with QuotaExceededError. A failed finish ends that gesture. Keep its error visible, refresh the field and offer a new deliberate action. A disconnected or obsolete handle cannot be reused for another execution. A refused or interrupted write can be ambiguous after network delivery. Read before deciding whether to retry.
+
+Use a grouped patch when the fields together describe one operation. Each member must be a distinct mutable setting on the same node. Acceptance covers staging of that patch. It gives neither a DSP application timestamp nor a cross-client lock. Readonly, graph, variable and measurement handles have their own lifetimes. Self-contained controls use /controls and the package types. Scientific chart authors can install uPlot for /plotting. The npm package name is independent of saved module IDs, graph bindings and manufacturer approval.
