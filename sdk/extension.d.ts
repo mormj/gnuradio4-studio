@@ -5,7 +5,7 @@ import type { Frame, Json, MountedPanel, PanelState, Transport, Values } from '.
 export type ControlConstraints = Pick<ControlDescriptor, 'unit' | 'minimum' | 'maximum' | 'step'>;
 
 export type BindingDeclaration =
-  | { kind: 'measurement'; optional?: boolean; format: string }
+  | { kind: 'measurement'; optional?: boolean; format: string; self?: true }
   | ControlConstraints & { kind: 'parameter'; optional?: boolean; access: 'read' | 'write'; type?: string; self?: string }
   | ControlConstraints & { kind: 'variable'; optional?: boolean; access: 'read' | 'write'; type?: 'number' | 'boolean' | 'string' };
 
@@ -21,11 +21,13 @@ export interface ControlDescriptor {
 }
 
 export interface ControlState {
+  /** Source of effective values. Stopped transient editors edit graph literals. */
+  readonly source?: 'graph' | 'runtime' | 'variable';
   readonly requested?: Json;
-  /** Last value staged on this target. Only readback populates effective. */
+  /** Last staged value for this execution. Scheduler application is observed separately. */
   readonly accepted?: Json;
   readonly effective?: Json;
-  /** An ordinary command would currently exceed capacity on this block. */
+  /** A discrete command would currently be refused by this block's queue. */
   readonly saturated?: boolean;
   readonly pending: boolean;
   /** No trustworthy readback for the current execution. */
@@ -60,13 +62,15 @@ export interface ExtensionContext {
   readonly signal: AbortSignal;
   /** Optional unresolved targets are absent. Observe each named measurement independently. */
   readonly bindings: Readonly<Record<string, ExtensionBinding | undefined>>;
+  /** Stage a single patch by binding name. All targets must be writable parameters of one block. */
+  writePatch(values: Values): Promise<void>;
   saveConfig(values: Values): void;
   report(level: 'warning' | 'error', message: string): void;
 }
 
 export interface ExtensionManifest {
   schemaVersion: 3;
-  studioApi: { major: 1; minMinor: 4 };
+  studioApi: { major: 1; minMinor: 4 | 5 };
   id: string;
   version: string;
   panels: readonly {

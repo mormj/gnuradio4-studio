@@ -20,6 +20,12 @@ export type BindingGraph = {
   nodes: readonly BindingNode[];
   variables: readonly BindingVariable[];
   session?: SessionRecord | null;
+  // Present only in a local, transient block editor while the graph is idle.
+  draft?: {
+    current(node: BindingNode): boolean;
+    read(node: BindingNode, name: string): import('../../../../sdk/index').Json | undefined;
+    apply(node: BindingNode, values: Record<string, import('../../../../sdk/index').Json>): void;
+  };
 };
 
 const reserved = new Set([
@@ -29,7 +35,9 @@ const reserved = new Set([
 ]);
 
 export function resolveBinding(graph: BindingGraph, spec: BindingDeclaration, saved?: SavedPanelBinding, self?: string) {
-  const target = spec.kind === 'parameter' && spec.self
+  const target = spec.kind === 'measurement' && spec.self
+    ? { kind: 'measurement' as const, nodeId: self }
+    : spec.kind === 'parameter' && spec.self
     ? { kind: 'parameter' as const, nodeId: self, name: spec.self } : saved;
   if (!target || target.kind !== spec.kind) return;
   if (target.kind === 'variable' && spec.kind === 'variable') {

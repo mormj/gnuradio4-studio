@@ -39,7 +39,11 @@ export function mockControl(initial, descriptor = { label: 'Control', writable: 
     kind: 'parameter', descriptor,
     observe(listener) {
       listeners.add(listener);
-      listener(snapshot);
+      try { listener(snapshot); }
+      catch (error) {
+        listeners.delete(listener);
+        throw error;
+      }
       return () => listeners.delete(listener);
     },
     refresh: async () => { if (snapshot.stale) throw Error('Disconnected.'); },
@@ -107,6 +111,7 @@ export function mountExtension(module, root, bindings, initial = mockState()) {
   try {
     panel = module.mount(root, {
       signal: lifetime.signal, bindings: scoped, panelId: 'mock', extensionId: 'mock/tools',
+      async writePatch() { throw Error('Use a runtime fixture to exercise grouped staging.'); },
       saveConfig() {}, report(level, message) { console.warn(level, message); },
     }, initial);
   } catch (error) { lifetime.abort(); throw error; }

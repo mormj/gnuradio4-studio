@@ -38,7 +38,7 @@ export function PanelHost({ plan, ...props }: PanelProps & { plan: PanelPlan }) 
     const { panel, graph } = props.entry;
     const session = graph?.session;
     const key = JSON.stringify([panel.id, panel.nodeId, definition.key, definition.sha256, session && executionKey(session),
-      session?.state, Object.entries(targets).map(([name, target]) => [name, target.kind,
+      session?.state, Boolean(graph?.draft), Object.entries(targets).map(([name, target]) => [name, target.kind,
         target.kind === 'measurement' ? target.source : target.kind === 'variable'
           ? [target.variable.id, target.variable.name, typeof target.variable.value, target.variable.writable]
           : [target.node.id, target.node.type, target.field, target.writable]])]);

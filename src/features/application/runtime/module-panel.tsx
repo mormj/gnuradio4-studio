@@ -251,6 +251,7 @@ export function ModulePanel(props: Props) {
       const session = graph.session;
       const bindings: Record<string, ExtensionBinding> = Object.create(null);
       const signal = lifetime.signal;
+      const writers = new Map<string, (value: Json) => void>();
       for (const [name, target] of Object.entries(targets)) {
         if (target.kind === 'measurement') {
           bindings[name] = {
@@ -271,13 +272,19 @@ export function ModulePanel(props: Props) {
         }
         const spec = definition.bindings[name];
         const run = session?.state === 'running' ? executionKey(session) : undefined;
+        const draft = !run && target.kind === 'parameter' && graph.draft;
         const control = extensionControl(target, {
+          draft: draft && target.kind === 'parameter' ? {
+            read: () => latest.current.entry.graph?.draft?.read(target.node, target.field.name),
+            save: value => draft.apply(target.node, { [target.field.name]: value }),
+          } : undefined,
           sessionId: session?.id, execution: run, signal,
           current: () => {
             if (signal.aborted) return false;
             if (target.kind === 'variable') return Boolean(latest.current.entry.graph?.variables.some(v =>
               v.id === target.variable.id && v.name === target.variable.name));
             const { id, type } = target.node;
+            if (draft) return draft.current(target.node);
             const detached = detachedRef.current;
             return Boolean(run && session && (detached
               ? detached.execution === run && detached.submitted[id] === type
@@ -295,11 +302,48 @@ export function ModulePanel(props: Props) {
           writable: (target.kind !== 'variable' || Boolean(latest.current.variableWrite)) &&
             spec.kind !== 'measurement' && spec.access === 'write',
         });
+        if (target.kind === 'parameter') writers.set(name, control.checkWrite);
         controls.push(control);
         bindings[name] = control.handle;
       }
       return {
         signal, panelId: panel.id, extensionId: definition.key,
+        async writePatch(values) {
+          signal.throwIfAborted();
+          const patch: RuntimeSettingsObject = Object.create(null);
+          const fields: BlockDetails['parameters'][number][] = [];
+          let owner: import('./named-bindings').BindingNode | undefined;
+          for (const [name, value] of Object.entries(values)) {
+            const target = targets[name];
+            const check = writers.get(name);
+            if (target?.kind !== 'parameter' || !check) throw Error('Unknown parameter binding: ' + name);
+            check(value);
+            if (owner && owner !== target.node) throw Error('A settings patch must target one block.');
+            owner = target.node;
+            if (Object.prototype.hasOwnProperty.call(patch, target.field.name)) throw Error('Duplicate field in settings patch.');
+            fields.push(target.field);
+            patch[target.field.name] = value as RuntimeSettingsObject[string];
+          }
+          if (!owner) throw Error('Empty settings patch.');
+          if (!session || session.state !== 'running') {
+            if (!graph.draft) throw Error('No editable graph.');
+            graph.draft.apply(owner, patch);
+            return;
+          }
+          const { id, type } = owner;
+          const execution = executionKey(session);
+          const current = () => {
+            const detached = detachedRef.current;
+            return detached ? detached.execution === execution && detached.submitted[id] === type
+              : editorExecution(session.id, id, type) === execution;
+          };
+          const access = scopedSettings({ sessionId: session.id, execution, nodeId: id, parameters: fields, current, signal });
+          await access.stage(patch);
+          // Staging and observation have separate failure semantics.
+          void access.read().catch(error => {
+            if (!signal.aborted && error?.name !== 'AbortError') context.report('warning', String(error));
+          });
+        },
         bindings: Object.freeze(bindings), saveConfig: context.saveConfig, report: context.report,
       };
     }
@@ -323,6 +367,10 @@ export function ModulePanel(props: Props) {
         ? (module as unknown as ExtensionModule).mount(element, bindExtension(props.named), initial)
         : module.mount(element, context, initial);
       if (!mounted || typeof mounted.destroy !== 'function') throw Error('Mount must return an instance with destroy.');
+      if (lifetime.signal.aborted) {
+        mounted.destroy();
+        return;
+      }
       instance = mounted;
       if (typeof mounted.update !== 'function') throw Error('Mount must return an instance with update.');
       if (mountSavedConfig || savedVersion !== targetVersion) latest.current.save?.(panel.id, targetVersion, config);

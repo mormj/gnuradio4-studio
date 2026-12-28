@@ -1,6 +1,7 @@
 import type { ControlBinding, ControlState, Json } from '../../../../sdk/extension';
 import type { RuntimeSettingsValue } from '../../../lib/api/block-settings';
 import type { BindingVariable, ResolvedTarget } from './named-bindings';
+import { ReplacedSample } from '../../runtime-session/model/control-service';
 import { scopedSettings } from '../../runtime-session/model/scoped-settings';
 
 type ControlTarget = Exclude<ResolvedTarget, { kind: 'measurement' }>;
@@ -12,6 +13,10 @@ type Scope = {
   variable(id: string): BindingVariable | undefined;
   updateVariable(name: string, value: string | number | boolean): void;
   writable: boolean;
+  draft?: {
+    read(): Json | undefined;
+    save(value: Json): void;
+  };
   constraints?: import('../../../../sdk/extension').ControlConstraints;
 };
 
@@ -22,7 +27,7 @@ export function extensionControl(target: ControlTarget, scope: Scope) {
   const access = target.kind === 'parameter' && sessionId && execution && scopedSettings({
     sessionId, execution, nodeId: target.node.id, parameters: [target.field], current, signal,
   });
-  const writable = scope.writable && (target.kind === 'parameter' ? target.writable && Boolean(access) : target.variable.writable);
+  const writable = scope.writable && (target.kind === 'parameter' ? target.writable && Boolean(access || scope.draft) : target.variable.writable);
   const listeners = new Set<(state: ControlState) => void>();
   // Retain readback between manual refresh() calls even with zero listeners.
   const unpin = access && access.observe(() => {
@@ -39,11 +44,16 @@ export function extensionControl(target: ControlTarget, scope: Scope) {
     const stale = signal.aborted || !current();
     if (variable) {
       const effective = scope.variable(variable.id)?.value;
-      return { requested: sent, effective, pending: false, stale: stale || effective === undefined,
+      return { source: 'variable', requested: sent, effective, pending: false, stale: stale || effective === undefined,
         unconfirmed: sent !== undefined && sent !== effective, error: fault };
     }
+    if (scope.draft) {
+      const effective = scope.draft.read();
+      return { source: 'graph', requested: sent, effective, pending: false, stale: stale || effective === undefined,
+        unconfirmed: false, error: fault };
+    }
     const observed = access && field ? access.snapshot(field.name) : undefined;
-    return { pending: false, unconfirmed: false, ...observed, stale: stale || !observed || observed.stale,
+    return { source: 'runtime', pending: false, unconfirmed: false, ...observed, stale: stale || !observed || observed.stale,
       error: fault ?? observed?.error };
   }
 
@@ -72,6 +82,12 @@ export function extensionControl(target: ControlTarget, scope: Scope) {
   async function sample() {
     clearTimeout(timer);
     if (!visible || !listeners.size || signal.aborted || reading || !access) return;
+    // Keep the previous effective value during a burst. Poll after the
+    // queue drains, including writes made through another handle.
+    if (access.busy()) {
+      timer = setTimeout(sample, 60);
+      return;
+    }
     reading = true;
     try { await refresh(); }
     catch (cause) {
@@ -89,7 +105,7 @@ export function extensionControl(target: ControlTarget, scope: Scope) {
     }
   }
 
-  async function write(value: Json, gesture?: symbol, terminal = false) {
+  function checkWrite(value: Json) {
     signal.throwIfAborted();
     if (!writable || !current()) throw Error('Binding is unavailable or read only.');
     fault = undefined;
@@ -102,7 +118,20 @@ export function extensionControl(target: ControlTarget, scope: Scope) {
         throw Error(fault);
       }
     }
-    if (variable) {
+  }
+
+  async function write(value: Json, gesture?: symbol, terminal = false) {
+    checkWrite(value);
+    if (scope.draft) {
+      try { scope.draft.save(value); }
+      catch (error) {
+        fault = String(error);
+        notify();
+        throw error;
+      }
+      sent = value;
+      notify();
+    } else if (variable) {
       if (typeof value !== 'number' && typeof value !== 'string' && typeof value !== 'boolean' ||
           typeof value === 'number' && !Number.isFinite(value) || typeof value !== typeof variable.value) {
         throw Error('Incompatible variable value.');
@@ -116,9 +145,11 @@ export function extensionControl(target: ControlTarget, scope: Scope) {
       try {
         await access.stage({ [field.name]: value as RuntimeSettingsValue }, gesture, terminal);
         lastAcceptance = performance.now();
-        void sample();
+        clearTimeout(timer);
+        if (!signal.aborted && visible && listeners.size) timer = setTimeout(sample, 25);
       } catch (error) {
-        if (gesture && error instanceof DOMException && error.name === 'AbortError' && current()) return;
+        if (error instanceof ReplacedSample) return;
+        if (signal.aborted) throw error;
         fault = String(error);
         notify();
         throw error;
@@ -145,7 +176,11 @@ export function extensionControl(target: ControlTarget, scope: Scope) {
     observe(listener) {
       signal.throwIfAborted();
       listeners.add(listener);
-      listener(state());
+      try { listener(state()); }
+      catch (error) {
+        listeners.delete(listener);
+        throw error;
+      }
       void sample();
       return () => {
         listeners.delete(listener);
@@ -169,17 +204,18 @@ export function extensionControl(target: ControlTarget, scope: Scope) {
     },
   };
 
-  let previous = variable?.value;
+  let previous = scope.draft ? scope.draft.read() : variable?.value;
   return {
-    handle,
+    handle, checkWrite,
     update(next: boolean) {
       if (visible !== next) {
         visible = next;
         if (visible) void sample();
         else clearTimeout(timer);
       }
-      if (variable && previous !== scope.variable(variable.id)?.value) {
-        previous = scope.variable(variable.id)?.value;
+      const effective = scope.draft ? scope.draft.read() : variable && scope.variable(variable.id)?.value;
+      if ((scope.draft || variable) && previous !== effective) {
+        previous = effective;
         notify();
       }
     },

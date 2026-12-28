@@ -31,6 +31,16 @@ const panel = {
 afterEach(() => installPanelExtensions([]));
 
 describe('named extensions', () => {
+  it('requires an exact editor owner and API 1.5 for an owned measurement', () => {
+    const owned = { kind: 'measurement', self: true, format: 'scalar-status-json-v1' } as const;
+    const view = { ...manifest.panels[0], bindings: { level: owned } };
+    expect(extensionManifest.safeParse({ ...manifest, panels: [view] }).success).toBe(false);
+    const next = { ...manifest, studioApi: { major: 1, minMinor: 5 } };
+    expect(extensionManifest.safeParse({ ...next, panels: [view] }).success).toBe(true);
+    expect(extensionManifest.safeParse({ ...next, panels: [{ ...view, blockTypes: undefined }] }).success).toBe(false);
+    expect(resolveBinding(graph, owned, undefined, 'a')).toBeUndefined();
+  });
+
   it('accepts zero measurements and retains independent binding records across missing packages', () => {
     const doc = parseGraphDocument({
       format: 'gr4-studio.graph', version: 2, metadata: { name: 'Test', studio: { panels: [panel] } },

@@ -14,7 +14,7 @@ const display = {
 };
 
 const declaration = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('measurement'), optional, format: z.string().min(1).max(128) }).strict(),
+  z.object({ kind: z.literal('measurement'), optional, self: z.literal(true).optional(), format: z.string().min(1).max(128) }).strict(),
   z.object({ kind: z.literal('parameter'), optional, access, ...display, type: text.optional(), self: name.optional() }).strict(),
   z.object({ kind: z.literal('variable'), optional, access, ...display, type: z.enum(['number', 'string', 'boolean']).optional() }).strict(),
 ]);
@@ -30,12 +30,14 @@ export const panelDefinition = z.object({
       field.kind === 'measurement' || field.minimum === undefined || field.maximum === undefined || field.minimum < field.maximum),
       'Minimum must be smaller than maximum.'),
 }).strict().refine(view => view.blockTypes || !Object.values(view.bindings).some(
-  binding => binding.kind === 'parameter' && binding.self), 'Self bindings require compatible block types.');
+  binding => binding.kind !== 'variable' && binding.self), 'Self bindings require compatible block types.');
 
 export const extensionManifest = z.object({
   id: z.string().max(96).regex(/^(?!builtin\.)([a-z][a-z0-9-]*\.)+[a-z][a-z0-9-]*$/),
   version: z.string().max(32).regex(/^(0|[1-9]\d*)(\.(0|[1-9]\d*)){2}$/),
   schemaVersion: z.literal(3),
-  studioApi: z.object({ major: z.literal(1), minMinor: z.literal(4) }).strict(),
+  studioApi: z.object({ major: z.literal(1), minMinor: z.union([z.literal(4), z.literal(5)]) }).strict(),
   panels: z.array(panelDefinition).min(1).max(16).refine(views => new Set(views.map(v => v.id)).size === views.length),
-}).strict();
+}).strict().refine(manifest => manifest.studioApi.minMinor >= 5 || manifest.panels.every(panel =>
+  Object.values(panel.bindings).every(spec => spec.kind !== 'measurement' || !spec.self)),
+  'Block-owned measurements require Studio API 1.5.');
