@@ -20,6 +20,19 @@ export function validatePatch(writable: readonly BlockParameterMeta[], patch: Ru
     if (!meta || !isRuntimeSettingsValue(value)) throw new Error(`Invalid or read-only setting: ${name}`);
     const type = meta.valueType ?? '';
     const choices = meta.enumChoices ?? meta.enumOptions;
+    // The Control Plane converts decimal strings against the reflected native type.
+    if (!isCollectionParameter(meta) && meta.valueKind !== 'enum' && /^(?:std::)?u?int64(?:_t)?$/i.test(type)) {
+      if (!(typeof value === 'string' && /^-?\d{1,20}$/.test(value)) && !Number.isSafeInteger(value)) {
+        throw new Error(`Invalid value for ${name}`);
+      }
+      const integer = BigInt(String(value));
+      const unsigned = /uint/i.test(type);
+      if (integer < (unsigned ? 0n : -(1n << 63n)) || integer >= (1n << (unsigned ? 64n : 63n))) {
+        throw new Error(`Out of range: ${name}`);
+      }
+      patch[name] = integer.toString();
+      continue;
+    }
     // Editor literal drafts use strings even for reflected numeric types.
     if (typeof value === 'string' && value.trim() && meta.valueKind !== 'enum' &&
         !isCollectionParameter(meta) && /^(?:u?int|float|double)/i.test(type)) {

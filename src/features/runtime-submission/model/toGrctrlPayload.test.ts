@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { toGrctrlContentSubmission } from './toGrctrlPayload';
+import { binaryWaterfall, producers } from '../../graph-editor/runtime/producer-contracts';
 import type { GraphDocument } from '../../graph-document/model/types';
 import {
   NOTE_BLOCK_TYPE,
@@ -11,7 +12,7 @@ import type { BlockDetails } from '../../../lib/api/block-details';
 function makeDocument(name: string, uiConstraintsValue: string): GraphDocument {
   return {
     format: 'gr4-studio.graph',
-    version: 1,
+    version: 2,
     metadata: {
       name,
     },
@@ -36,7 +37,7 @@ function makeDocument(name: string, uiConstraintsValue: string): GraphDocument {
 function makeVectorSettingsDocument(name: string): GraphDocument {
   return {
     format: 'gr4-studio.graph',
-    version: 1,
+    version: 2,
     metadata: {
       name,
     },
@@ -220,6 +221,73 @@ function makeFloatScalarDetails(): BlockDetails {
   };
 }
 
+describe('binary waterfall submission without panels', () => {
+  function waterfall(input: string, rate: number): GraphDocument {
+    return {
+      format: 'gr4-studio.graph', version: 2, metadata: { name: 'RF', studio: { panels: [] } },
+      graph: {
+        nodes: [{
+          id: 'history', blockType: `gr::studio::StudioWaterfallSink<${input}>`, position: { x: 0, y: 0 },
+          parameters: {
+            transport: { kind: 'literal', value: 'websocket' },
+            sample_rate: { kind: 'literal', value: rate },
+          },
+          stream: { contracts: [binaryWaterfall] },
+        }],
+        edges: [],
+      },
+    };
+  }
+
+  it.each(['complex64', 'complex<float32>', 'std::complex<float32>'])('counts the header at the 1024-point, 5 s boundary for %s', (input) => {
+    expect(toGrctrlContentSubmission(waterfall(input, 838656)).content).toContain('binary_snapshot: true');
+    expect(() => toGrctrlContentSubmission(waterfall(input, 838657))).toThrow(/history.*16 MiB.*4096.*1024.*4095.*time_span/);
+  });
+
+  it('uses half the bins for real input and counts only whole frames', () => {
+    expect(toGrctrlContentSubmission(waterfall('float32', 1677516)).content).toContain('binary_snapshot: true');
+    expect(() => toGrctrlContentSubmission(waterfall('float32', 1677517))).toThrow(/8192 rows × 512 bins/);
+  });
+
+  it('uses the resolved settings, reflected defaults and native float32 product', () => {
+    const document = waterfall('complex64', 1);
+    const node = document.graph.nodes[0];
+    node.parameters.sample_rate = { kind: 'expression', expr: '10 + 1' };
+    const details: BlockDetails = {
+      blockTypeId: node.blockType, displayName: 'Waterfall', inputPorts: [], outputPorts: [],
+      parameters: ['binary_snapshot', 'time_span', 'fft_size'].map((name, index) => ({
+        name, label: name, mutable: true, readOnly: false, valueKind: 'scalar',
+        defaultValue: ['false', '381207.28125', '1024'][index],
+      })),
+    };
+    const options = { blockDetailsByType: new Map([[node.blockType, details]]) };
+    // 11 × 381207.28125 rounds down from 4193280.09375 to exactly 4095 FFT frames.
+    expect(toGrctrlContentSubmission(document, options).content).toContain('sample_rate: 11');
+    details.parameters[2].defaultValue = '2048';
+    expect(() => toGrctrlContentSubmission(document, options)).toThrow(/2048 rows × 2048 bins/);
+    node.parameters.fft_size = { kind: 'expression', expr: '2 * 512' };
+    expect(toGrctrlContentSubmission(document, options).content).toContain('fft_size: 1024');
+    node.parameters.sample_rate = { kind: 'expression', expr: '6 * 2' };
+    expect(() => toGrctrlContentSubmission(document, options)).toThrow(/16 MiB/);
+    node.parameters.time_span = { kind: 'literal', value: 1 };
+    expect(toGrctrlContentSubmission(document, options).content).toContain('binary_snapshot: true');
+  });
+
+  it('rejects overflow and one oversized row, and leaves JSON selection independent', () => {
+    const document = waterfall('complex64', 1e30);
+    const node = document.graph.nodes[0];
+    node.parameters.time_span = { kind: 'literal', value: 1e30 };
+    expect(() => toGrctrlContentSubmission(document)).toThrow(/16 MiB/);
+    node.parameters.time_span = { kind: 'literal', value: 0 };
+    node.parameters.fft_size = { kind: 'literal', value: 4194304 };
+    expect(() => toGrctrlContentSubmission(document)).toThrow(/16 MiB/);
+    expect(() => toGrctrlContentSubmission(document)).toThrow(/One row.*fft_size/);
+    const json = waterfall('complex64', 838657);
+    json.graph.nodes[0].stream = { contracts: producers.waterfall.contracts };
+    expect(toGrctrlContentSubmission(json).content).not.toContain('binary_snapshot');
+  });
+});
+
 describe('toGrctrlContentSubmission', () => {
   it.each([
     ['[Draft RF capture', '"[Draft RF capture"'],
@@ -286,7 +354,7 @@ describe('toGrctrlContentSubmission', () => {
   it('emits runtime importer block shape with block type in id and instance name in parameters.name', () => {
     const document: GraphDocument = {
       format: 'gr4-studio.graph',
-      version: 1,
+      version: 2,
       metadata: { name: 'runtime-shape' },
       graph: {
         nodes: [
@@ -359,7 +427,7 @@ describe('toGrctrlContentSubmission', () => {
   it('keeps integer-looking variable results typed as floats for float scalar parameters', () => {
     const document: GraphDocument = {
       format: 'gr4-studio.graph',
-      version: 1,
+      version: 2,
       metadata: {
         name: 'float-scalars',
         studio: {
@@ -408,7 +476,7 @@ describe('toGrctrlContentSubmission', () => {
   it('adds YAML sequence type tags for typed vector parameters from block metadata', () => {
     const document: GraphDocument = {
       format: 'gr4-studio.graph',
-      version: 1,
+      version: 2,
       metadata: { name: 'soapy-source' },
       graph: {
         nodes: [
@@ -440,7 +508,7 @@ describe('toGrctrlContentSubmission', () => {
   it('does not duplicate an explicit YAML type tag on vector parameters', () => {
     const document: GraphDocument = {
       format: 'gr4-studio.graph',
-      version: 1,
+      version: 2,
       metadata: { name: 'soapy-source' },
       graph: {
         nodes: [
@@ -469,17 +537,19 @@ describe('toGrctrlContentSubmission', () => {
   it('fills missing parameters from block details defaults when available', () => {
     const document: GraphDocument = {
       format: 'gr4-studio.graph',
-      version: 1,
+      version: 2,
       metadata: { name: 'studio-series-sink' },
       graph: {
         nodes: [
           {
             id: 'sink_1',
             blockType: 'gr::studio::StudioSeriesSink<float32>',
+            stream: { contracts: [{ transport: 'websocket', wire: 'json', payloadFormat: 'series-window-json-v1' }] },
             title: 'StudioSeriesSink<float32>',
             position: { x: 0, y: 0 },
             parameters: {
               name: { kind: 'expression', expr: 'sink_1' },
+              transport: { kind: 'literal', value: 'websocket' },
             },
           },
         ],
@@ -499,17 +569,19 @@ describe('toGrctrlContentSubmission', () => {
   it('omits legacy scalar StudioSeriesSink x-axis bounds from runtime export', () => {
     const document: GraphDocument = {
       format: 'gr4-studio.graph',
-      version: 1,
+      version: 2,
       metadata: { name: 'studio-series-sink' },
       graph: {
         nodes: [
           {
             id: 'sink_1',
             blockType: 'gr::studio::StudioSeriesSink<float32>',
+            stream: { contracts: [{ transport: 'websocket', wire: 'json', payloadFormat: 'series-window-json-v1' }] },
             title: 'StudioSeriesSink<float32>',
             position: { x: 0, y: 0 },
             parameters: {
               name: { kind: 'expression', expr: 'sink_1' },
+              transport: { kind: 'literal', value: 'websocket' },
               x_min: { kind: 'literal', value: '-2' },
               x_max: { kind: 'literal', value: '2' },
               y_min: { kind: 'literal', value: '-1' },
@@ -532,13 +604,14 @@ describe('toGrctrlContentSubmission', () => {
   it('omits descriptor-managed Studio2DSeriesSink endpoints while keeping XY metadata in runtime export', () => {
     const document: GraphDocument = {
       format: 'gr4-studio.graph',
-      version: 1,
+      version: 2,
       metadata: { name: 'studio-xy-sink' },
       graph: {
         nodes: [
           {
             id: 'xy_sink_1',
             blockType: 'gr::studio::Studio2DSeriesSink<float32>',
+            stream: { contracts: [{ transport: 'websocket', wire: 'json', payloadFormat: 'series2d-xy-json-v1' }] },
             title: 'Studio2DSeriesSink<float32>',
             position: { x: 0, y: 0 },
             parameters: {
@@ -576,20 +649,22 @@ describe('toGrctrlContentSubmission', () => {
     expect(submission.content).toContain('y_max: 120');
   });
 
-  it('exports payload_format for known Studio stream blocks even without block details hydration', () => {
+  it('exports the saved payload format without block details hydration', () => {
     const document: GraphDocument = {
       format: 'gr4-studio.graph',
-      version: 1,
+      version: 2,
       metadata: { name: 'studio-power-spectrum-sink' },
       graph: {
         nodes: [
           {
             id: 'spectrum_1',
             blockType: 'gr::studio::StudioPowerSpectrumSink<complex<float32>>',
+            stream: { contracts: [{ transport: 'websocket', wire: 'binary', payloadFormat: 'dataset-xy-json-v1' }] },
             title: 'StudioPowerSpectrumSink<complex<float32>>',
             position: { x: 0, y: 0 },
             parameters: {
               name: { kind: 'expression', expr: 'spectrum_1' },
+              transport: { kind: 'literal', value: 'websocket' },
             },
           },
         ],
@@ -621,7 +696,7 @@ describe('toGrctrlContentSubmission', () => {
   it('omits disabled nodes and rewires bypassed linear nodes in the runtime export', () => {
     const document: GraphDocument = {
       format: 'gr4-studio.graph',
-      version: 1,
+      version: 2,
       metadata: { name: 'runtime-modes' },
       graph: {
         nodes: [
@@ -694,12 +769,19 @@ describe('toGrctrlContentSubmission', () => {
     expect(submission.content).toContain('- ["source", out, "sink", in]');
     expect(submission.content).toContain('- ["sink", out, "tail", in]');
     expect(submission.content).not.toContain('- ["source", out, "mid", in]');
+
+    document.version = 2;
+    for (const node of document.graph.nodes.filter(node => node.executionMode)) {
+      node.stream = { contracts: [{ transport: 'websocket', wire: 'json', payloadFormat: 'omitted' }] };
+      node.parameters.transport = { kind: 'literal', value: 'http_poll' };
+    }
+    expect(toGrctrlContentSubmission(document).content).toBe(submission.content);
   });
 
   it('expands matching virtual sink and source blocks into direct runtime connections', () => {
     const document: GraphDocument = {
       format: 'gr4-studio.graph',
-      version: 1,
+      version: 2,
       metadata: { name: 'virtual-route' },
       graph: {
         nodes: [
@@ -759,7 +841,7 @@ describe('toGrctrlContentSubmission', () => {
   it('expands one virtual sink to multiple virtual sources', () => {
     const document: GraphDocument = {
       format: 'gr4-studio.graph',
-      version: 1,
+      version: 2,
       metadata: { name: 'virtual-fanout' },
       graph: {
         nodes: [
@@ -835,7 +917,7 @@ describe('toGrctrlContentSubmission', () => {
   it('rejects duplicate virtual sinks for the same stream id', () => {
     const document: GraphDocument = {
       format: 'gr4-studio.graph',
-      version: 1,
+      version: 2,
       metadata: { name: 'duplicate-virtual-sinks' },
       graph: {
         nodes: [
@@ -868,7 +950,7 @@ describe('toGrctrlContentSubmission', () => {
   it('rejects virtual sources without matching virtual sinks', () => {
     const document: GraphDocument = {
       format: 'gr4-studio.graph',
-      version: 1,
+      version: 2,
       metadata: { name: 'missing-virtual-sink' },
       graph: {
         nodes: [
@@ -893,7 +975,7 @@ describe('toGrctrlContentSubmission', () => {
   it('omits note blocks from runtime export', () => {
     const document: GraphDocument = {
       format: 'gr4-studio.graph',
-      version: 1,
+      version: 2,
       metadata: { name: 'note-export' },
       graph: {
         nodes: [
