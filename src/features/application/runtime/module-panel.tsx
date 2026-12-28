@@ -7,6 +7,12 @@ import type { VisualizationAssociation } from '../../workspace/model/visualizati
 import { useTheme } from '../../themes/theme-store';
 import { DetachedSettings, editorExecution } from '../../inspector/hooks/use-runtime-block-settings';
 import { scopedSettings } from '../../runtime-session/model/scoped-settings';
+import type { StreamSource } from '../../runtime-session/model/stream-identity';
+import { executionKey } from '../../runtime-session/model/stream-identity';
+import type { ExtensionBinding, ExtensionContext, ExtensionModule } from '../../../../sdk/extension';
+import type { PanelPlan } from '../panel-plan';
+import type { ExpressionBinding } from '../../variables/model/types';
+import { extensionControl } from './extension-controls';
 import { snapshots } from './snapshot-hub';
 import { validateModuleConfig } from './module-config';
 import { loadVerifiedModule } from './verified-module';
@@ -18,14 +24,16 @@ const protectedFields = new Set([
 ]);
 
 type Props = {
+  named?: Extract<PanelPlan, { rendererId: 'extension' }>;
+  variableWrite?: (name: string, binding: ExpressionBinding) => void;
   entry: WorkspacePanelViewModel;
   view: VisualizationAssociation & { module: NonNullable<VisualizationAssociation['module']> };
-  details: BlockDetails;
+  details?: BlockDetails;
   wire: 'binary' | 'text' | 'json';
   execution?: PanelState['execution'];
   save?: (id: string, version: number, values: Values) => void;
 };
-type Subscription = { consume: (frame: Frame) => void | Promise<void>; release?: () => void };
+type Subscription = { source?: StreamSource; wire: Props['wire']; consume: (frame: Frame) => void | Promise<void>; release?: () => void };
 
 export function ModulePanel(props: Props) {
   const { entry, view, details, wire } = props;
@@ -79,7 +87,7 @@ export function ModulePanel(props: Props) {
       (detachedRef.current
         ? detachedRef.current.execution === execution && detachedRef.current.submitted[nodeId] === nodeBlockTypeId
         : editorExecution(source.sessionId, nodeId, nodeBlockTypeId) === execution));
-    const safeFields = details.parameters.filter(field => !protectedFields.has(field.name));
+    const safeFields = (details?.parameters ?? []).filter(field => !protectedFields.has(field.name));
     const readable = safeFields.filter(field => view.module.read.includes(field.name));
     const writable = safeFields.filter(field => view.module.write.includes(field.name) && field.mutable && !field.readOnly);
     const settings = source && scopedSettings({
@@ -111,6 +119,7 @@ export function ModulePanel(props: Props) {
     }
 
     function sync(subscription: Subscription) {
+      const { source, wire } = subscription;
       if (!visible || !source) {
         subscription.release?.();
         subscription.release = undefined;
@@ -143,12 +152,15 @@ export function ModulePanel(props: Props) {
       });
     }
 
+    const controls: ReturnType<typeof extensionControl>[] = [];
+
     function readState(): PanelState {
       const width = element?.clientWidth ?? 0;
       const height = element?.clientHeight ?? 0;
       visible = width > 0 && height > 0 && !document.hidden;
       if (!visible) { connection = 'none'; connectionReason = undefined; }
       for (const subscription of subscriptions) sync(subscription);
+      for (const control of controls) control.update(visible);
       return {
         size: { width, height, pixelRatio: window.devicePixelRatio || 1 }, visible,
         execution: latest.current.execution ?? 'idle', connection, connectionReason,
@@ -183,7 +195,7 @@ export function ModulePanel(props: Props) {
     };
     const context: PanelContext = {
       signal: lifetime.signal, panelId: panel.id, visualizationId: view.visualizationId, bindingId: view.bindingId!,
-      block: { typeId: details.blockTypeId, instanceName: nodeId, parameters: safeFields.map(field => ({
+      block: { typeId: details?.blockTypeId ?? nodeBlockTypeId ?? '', instanceName: nodeId, parameters: safeFields.map(field => ({
         name: field.name, type: field.valueType, defaultText: field.defaultValue, choices: field.enumChoices ?? field.enumOptions,
         readable: readable.includes(field), writable: writable.includes(field),
       })) },
@@ -193,7 +205,7 @@ export function ModulePanel(props: Props) {
         lifetime.signal.throwIfAborted();
         if (!source) return () => {};
         if (subscriptions.size >= 8) throw Error('Too many subscriptions for this panel.');
-        const subscription: Subscription = { consume };
+        const subscription: Subscription = { source, wire, consume };
         subscriptions.add(subscription);
         sync(subscription);
         return () => {
@@ -234,6 +246,64 @@ export function ModulePanel(props: Props) {
       },
     };
 
+    function bindExtension({ definition, targets }: NonNullable<Props['named']>): ExtensionContext {
+      const graph = entry.graph!;
+      const session = graph.session;
+      const bindings: Record<string, ExtensionBinding> = Object.create(null);
+      const signal = lifetime.signal;
+      for (const [name, target] of Object.entries(targets)) {
+        if (target.kind === 'measurement') {
+          bindings[name] = {
+            kind: target.kind, format: target.format, transport: target.source?.transport,
+            subscribe(consume) {
+              signal.throwIfAborted();
+              if (!target.source) return () => {};
+              if (subscriptions.size >= 32) throw Error('Too many subscriptions for this panel.');
+              const subscription: Subscription = { consume, source: target.source, wire: target.wire };
+              subscriptions.add(subscription);
+              sync(subscription);
+              return () => {
+                if (subscriptions.delete(subscription)) subscription.release?.();
+              };
+            },
+          };
+          continue;
+        }
+        const spec = definition.bindings[name];
+        const run = session?.state === 'running' ? executionKey(session) : undefined;
+        const control = extensionControl(target, {
+          sessionId: session?.id, execution: run, signal,
+          current: () => {
+            if (signal.aborted) return false;
+            if (target.kind === 'variable') return Boolean(latest.current.entry.graph?.variables.some(v =>
+              v.id === target.variable.id && v.name === target.variable.name));
+            const { id, type } = target.node;
+            const detached = detachedRef.current;
+            return Boolean(run && session && (detached
+              ? detached.execution === run && detached.submitted[id] === type
+              : editorExecution(session.id, id, type) === run));
+          },
+          variable: id => latest.current.entry.graph?.variables.find(variable => variable.id === id),
+          updateVariable: (key, value) => {
+            const write = latest.current.variableWrite;
+            if (!write) throw Error('Graph variables are unavailable.');
+            write(key, { kind: 'literal', value });
+          },
+          constraints: spec.kind === 'measurement' ? undefined : {
+            unit: spec.unit, minimum: spec.minimum, maximum: spec.maximum, step: spec.step,
+          },
+          writable: (target.kind !== 'variable' || Boolean(latest.current.variableWrite)) &&
+            spec.kind !== 'measurement' && spec.access === 'write',
+        });
+        controls.push(control);
+        bindings[name] = control.handle;
+      }
+      return {
+        signal, panelId: panel.id, extensionId: definition.key,
+        bindings: Object.freeze(bindings), saveConfig: context.saveConfig, report: context.report,
+      };
+    }
+
     controller.current = { update };
     void (async () => {
       const targetVersion = view.module.configVersion;
@@ -248,7 +318,10 @@ export function ModulePanel(props: Props) {
         if (!module.migrateConfig) throw Error('A configuration migration is required.');
         config = validateModuleConfig(module.migrateConfig(savedVersion, config));
       }
-      const mounted = module.mount(element, context, readState());
+      const initial = readState();
+      const mounted = props.named
+        ? (module as unknown as ExtensionModule).mount(element, bindExtension(props.named), initial)
+        : module.mount(element, context, initial);
       if (!mounted || typeof mounted.destroy !== 'function') throw Error('Mount must return an instance with destroy.');
       instance = mounted;
       if (typeof mounted.update !== 'function') throw Error('Mount must return an instance with update.');

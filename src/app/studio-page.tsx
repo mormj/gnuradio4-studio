@@ -583,6 +583,21 @@ export function StudioPage() {
       graphDriftState: NonNullable<typeof runtimeView>['graphDriftState'];
     } | null): WorkspacePanelViewModel[] => {
       const nodeById = new Map(nodes.map((node) => [node.instanceId, node]));
+      const graph = {
+        session: runtime?.session,
+        nodes: nodes.filter(node => (node.executionMode ?? 'active') === 'active').map(node => ({
+          id: node.instanceId, type: node.blockTypeId, stream: node.stream,
+          parameters: blockDetailsByType.get(node.blockTypeId)?.parameters ?? [],
+          values: buildResolvedParameterValues(
+            buildEffectiveParameterValues(node.parameters, blockDetailsByType.get(node.blockTypeId)),
+            resolvedGraphForRuntime.parametersByNodeId[node.instanceId]),
+        })),
+        variables: studioVariables.map(({ id, name }) => {
+          const resolved = resolvedGraphForRuntime.variablesByName[name];
+          return { id, name, value: resolved?.value,
+            writable: resolved?.state === 'resolved' && (!runtime || runtime.executionState !== 'running' || runtime.variableTargetsKnown) };
+        }),
+      };
       const nodePanelTitlesById = buildDisambiguatedPanelTitles(
         nodes.map((node) => ({
           instanceId: node.instanceId,
@@ -593,6 +608,7 @@ export function StudioPage() {
       return studioPanels.filter(panel =>
         panel.kind === 'control' || (nodeById.get(panel.nodeId)?.executionMode ?? 'active') === 'active',
       ).map((panel) => {
+        if (panel.kind !== 'control' && panel.bindings) return { panel, graph };
         if (!panel.nodeId) {
           if (panel.kind === 'control') {
             return {
@@ -677,7 +693,7 @@ export function StudioPage() {
         };
       });
     },
-    [blockDetailsByType, effectiveStudioPlotPalettes, studioPanels, nodes, resolvedGraphForRuntime],
+    [blockDetailsByType, effectiveStudioPlotPalettes, studioPanels, nodes, resolvedGraphForRuntime, studioVariables],
   );
   const propagationBaseline = useRef<{ execution: string; content: string }>();
   const workspacePanelEntries = useMemo<WorkspacePanelViewModel[]>(

@@ -5,6 +5,8 @@ import { StatusPill } from '../../components/status-pill';
 import { getSession } from '../../lib/api/sessionsApi';
 import { sessionKey, executionKey } from '../runtime-session/model/stream-identity';
 import { DetachedSettings } from '../inspector/hooks/use-runtime-block-settings';
+import { variableReadback } from './runtime/variable-readback';
+import type { BindingVariable } from './runtime/named-bindings';
 import { rebindDisplay } from './runtime/rebind-display';
 import { OwnedDisplay } from './runtime/owned-display';
 import { ApplicationView } from './application-view';
@@ -27,7 +29,19 @@ function DisplayApplicationRuntime({ snapshot }: { snapshot: DisplayApplicationL
   const session = sessionQuery.isSuccess && sessionQuery.isFetchedAfterMount && observed &&
     sessionKey(observed) === snapshot.sessionKey ? observed : undefined;
   const execution = session?.state === 'running' ? executionKey(session) : undefined;
-  const entries = useMemo(() => session ? rebindDisplay(snapshot.panelEntries, session) : [], [session, snapshot]);
+  const [readback, setReadback] = useState<{ execution: string; variables: readonly BindingVariable[] }>();
+  useEffect(() => {
+    if (!execution) return;
+    const link = variableReadback({ tabId: snapshot.sourceTabId, execution },
+      variables => setReadback({ execution, variables }));
+    return () => link?.close();
+  }, [execution, snapshot.sourceTabId]);
+  const entries = useMemo(() => {
+    if (!session) return [];
+    const panels = rebindDisplay(snapshot.panelEntries, session);
+    if (!execution || execution !== readback?.execution) return panels;
+    return panels.map(entry => entry.graph ? { ...entry, graph: { ...entry.graph, variables: readback.variables } } : entry);
+  }, [execution, session, snapshot, readback]);
   const title = snapshot.title.trim() || 'Application';
   const statusText = sessionQuery.isPending ? 'Checking session…' : !session
     ? 'Session unavailable or replaced'

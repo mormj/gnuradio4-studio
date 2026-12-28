@@ -15,6 +15,6 @@
     "./plotting": { "types": "./dist/index.d.ts", "import": "./dist/index.js" }
   },
   "sideEffects": false,
-  "files": ["dist", "examples", "index.d.ts", "mock-host.mjs", "mock-host.d.mts", "approve.mjs", "binding.mjs", "manifest.schema.json", "index.schema.json", "README.md", "LICENSE"],
+  "files": ["dist", "examples", "extension.d.ts", "index.d.ts", "mock-host.mjs", "mock-host.d.mts", "approve.mjs", "binding.mjs", "manifest.schema.json", "index.schema.json", "README.md", "LICENSE"],
   "bin": { "gr4-approve-visualization": "./approve.mjs" }
 }
